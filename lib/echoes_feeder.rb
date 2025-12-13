@@ -7,6 +7,7 @@ require "debug"
 class EchoesFeeder
   class TrackDataMissing < StandardError; end
   APPLE_ECHOES_FOLDER_ID = "p.3VKWEkDuMeRRR"
+  ROOT_FOLDER_ID = "p.playlistsroot"
 
   def import_most_recent_playlist!
     playlist = EchoesFeed.most_recent_playlist
@@ -85,9 +86,48 @@ class EchoesFeeder
     raise TrackDataMissing if track_data.empty?
 
     name = playlist_name(playlist)
+    parent_folder_id = get_or_create_folder_hierarchy(playlist.created_at)
 
     puts "creating Apple playlist..."
-    AppleMusic::Client.create_playlist(APPLE_ECHOES_FOLDER_ID, name, track_data)
+    AppleMusic::Client.create_playlist(parent_folder_id, name, track_data)
+  end
+
+  def get_or_create_folder_hierarchy(date)
+    year = date.year.to_s
+    month = date.strftime("%m - %B") # "01 - January"
+
+    # Get or create Echoes folder (already exists as APPLE_ECHOES_FOLDER_ID)
+    echoes_folder_id = APPLE_ECHOES_FOLDER_ID
+
+    # Get or create year folder
+    year_folder_id = get_or_create_folder(echoes_folder_id, year)
+
+    # Get or create month folder
+    month_folder_id = get_or_create_folder(year_folder_id, month)
+
+    month_folder_id
+  end
+
+  def get_or_create_folder(parent_id, folder_name)
+    # Try to find existing folder by getting the parent and checking its children
+    begin
+      parent_folder = AppleMusic::Client.get_folder(parent_id)
+      if parent_folder && parent_folder["relationships"] && parent_folder["relationships"]["children"]
+        children = parent_folder["relationships"]["children"]["data"]
+        existing_folder = children.find do |child|
+          child["type"] == "library-playlist-folders" &&
+          AppleMusic::Client.get_folder(child["id"])["attributes"]["name"] == folder_name
+        end
+        return existing_folder["id"] if existing_folder
+      end
+    rescue AppleMusic::Client::ApiError => e
+      puts "Could not fetch folder #{parent_id}: #{e.message}"
+    end
+
+    # Create new folder if not found
+    puts "Creating folder: #{folder_name}"
+    folder = AppleMusic::Client.create_folder(parent_id, folder_name)
+    folder["id"]
   end
 
   def search_track_name(track)

@@ -3,23 +3,41 @@
   <meta charset="UTF-8">
   <meta http-equiv="X-UA-Compatible" content="IE=edge">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="apple-music-developer-token" content="<%= @developer_token %>">
-  <meta name="apple-music-app-name" content="Echoes Feeder">
-  <meta name="apple-music-app-build" content="1978.4.1">
   <script src="https://js-cdn.music.apple.com/musickit/v3/musickit.js" data-web-components async></script>
-  <title>Document</title>
+  <title>Echoes Playlist Feeder</title>
 </head>
 <body>
   <h1>Echoes Playlist Feeder</h1>
 
+  <% if @developer_token.nil? %>
+    <p>Authentication variables not found. Please check your .env file and ensure the APPLE_TEAM_ID and APPLE_MUSIC_KEY_ID are set.</p>
+  <% end %>
+  <% if @user_token_configured %>
+    <p>User token already configured. Skipping authentication.</p>
+  <% end %>
 </body>
 <script>
-  document.addEventListener('musickitloaded', function() {
-    const music = MusicKit.getInstance();
+  const developerToken = '<%= @developer_token %>';
+  const userTokenConfigured = '<%= @user_token_configured %>';
+  document.addEventListener('musickitloaded', async function () {
+    if (developerToken && !userTokenConfigured) {
+      try {
+        await MusicKit.configure({
+          developerToken: developerToken,
+          app: {
+            name: 'Echoes Playlist Feeder',
+            build: '1978.4.1',
+          },
+        });
 
-    music.authorize().then(function(token) {
-      window.fetch("/authorize", { method: "POST", body: JSON.stringify({ token: token })})
-    })
+        const music = MusicKit.getInstance();
+        music.authorize().then(function(token) {
+          window.fetch("/authorize", { method: "POST", body: JSON.stringify({ token: token })})
+        })
+      } catch (err) {
+          console.error(err);
+        }
+    }
   });
 </script>
 </html>

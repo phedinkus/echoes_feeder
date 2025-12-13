@@ -34,12 +34,50 @@ module AppleMusic
       res["data"].first
     end
 
+    def self.create_folder(parent_id, name)
+      res = AppleMusic::Client.post("/v1/me/library/playlist-folders", {
+        attributes: {
+          name: name
+        },
+        relationships: {
+          parent: { data: [{ id: parent_id, type: "library-playlist-folders" }] }
+        }
+      })
+      res["data"].first
+    end
+
+    def self.get_folder(folder_id, include_children: false)
+      params = include_children ? { include: "children" } : {}
+      res = AppleMusic::Client.get("/v1/me/library/playlist-folders/#{folder_id}", params)
+      res["data"].first
+    end
+
+    def self.get_all_playlists(include_relationships: false)
+      params = include_relationships ? { include: "parent" } : {}
+      res = AppleMusic::Client.get("/v1/me/library/playlists", params)
+      res["data"]
+    end
+
+    def self.move_playlist(playlist_id, parent_folder_id)
+      # Note: This uses PATCH to update the playlist's parent relationship
+      res = AppleMusic::Client.patch("/v1/me/library/playlists/#{playlist_id}", {
+        relationships: {
+          parent: { data: [{ id: parent_folder_id, type: "library-playlist-folders" }] }
+        }
+      })
+      res["data"].first
+    end
+
     def self.get(url, params = {})
       new.get(url, params)
     end
 
     def self.post(url, data = {})
       new.post(url, data)
+    end
+
+    def self.patch(url, data = {})
+      new.patch(url, data)
     end
 
     def self.authentication_token
@@ -51,9 +89,14 @@ module AppleMusic
       @team_id = ENV["APPLE_TEAM_ID"]
       @music_id = ENV["APPLE_MUSIC_KEY_ID"]
       @token_expire_at =  Time.now + (60 * 60 * 24)
+    end
 
-      file = File.open("music_user_token.json", "r")
-      @music_user_token = JSON.parse(file.read)["token"] if file.size > 0
+    def music_user_token
+      return unless music_user_token_file_exists?
+      @music_user_token ||= begin
+        file = File.open("music_user_token.json", "r")
+        JSON.parse(file.read)["token"] if file.size > 0
+      end
     end
 
     def get(endpoint, params={})
@@ -62,6 +105,7 @@ module AppleMusic
 
       req = Net::HTTP::Get.new(uri)
       req["Authorization"] = "Bearer #{authentication_token}"
+      req["music-user-token"] = music_user_token if endpoint.include?("/me/")
       resp = http(uri).request(req)
       resp_body = JSON.parse(resp.body)
       if resp.code != "200"
@@ -76,7 +120,7 @@ module AppleMusic
       uri = URI("#{BASE_URL}#{endpoint}")
       req = Net::HTTP::Post.new(uri)
       req["Authorization"] = "Bearer #{authentication_token}"
-      req["music-user-token"] = @music_user_token
+      req["music-user-token"] = music_user_token
       req.content_type = 'application/json'
       req.body = data.to_json.to_s
 
@@ -88,7 +132,31 @@ module AppleMusic
       resp_body
     end
 
+    def patch(endpoint, data)
+      uri = URI("#{BASE_URL}#{endpoint}")
+      req = Net::HTTP::Patch.new(uri)
+      req["Authorization"] = "Bearer #{authentication_token}"
+      req["music-user-token"] = music_user_token
+      req.content_type = 'application/json'
+      req.body = data.to_json.to_s
+
+      resp = http(uri).request(req)
+
+      puts "PATCH response code: #{resp.code}" if ENV['DEBUG']
+      puts "PATCH response body: #{resp.body}" if ENV['DEBUG']
+
+      # PATCH may return empty body on success
+      if resp.code != "200"
+        resp_body = resp.body.empty? ? { code: resp.code, message: resp.message } : JSON.parse(resp.body)
+        raise ApiError, resp_body.merge(code: resp.code, message: resp.message).inspect
+      end
+
+      resp.body.empty? ? {} : JSON.parse(resp.body)
+    end
+
     def authentication_token
+      return unless secret_key_file_exists?
+
       private_key = OpenSSL::PKey::EC.new(apple_music_secret_key)
       JWT.encode authentication_payload, private_key, 'ES256', kid: @music_id
     end
@@ -101,6 +169,14 @@ module AppleMusic
         iat: Time.now.to_i,
         exp: @token_expire_at.to_i
       }
+    end
+
+    def secret_key_file_exists?
+      File.exist?(@secret_key_path)
+    end
+
+    def music_user_token_file_exists?
+      File.exist?("music_user_token.json")
     end
 
     def apple_music_secret_key
